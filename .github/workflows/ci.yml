@@ -1,7 +1,7 @@
-# One workflow, both language paths. `detect` looks for Cargo.toml / package.json
-# and the language jobs skip themselves when their manifest isn't there — so a
-# TS-only or Rust-only project needs no edits, and a project that grows a second
-# language needs none either.
+# One workflow, three language paths. `detect` looks for Cargo.toml / package.json /
+# pyproject.toml and the language jobs skip themselves when their manifest isn't
+# there — so a single-language project needs no edits, and a project that grows a
+# second language needs none either.
 #
 # EVERY third-party action is pinned to a full-length commit SHA, not a tag.
 # Tags are mutable: the tj-actions/changed-files compromise (CVE-2025-30066)
@@ -31,6 +31,7 @@ jobs:
     outputs:
       rust: ${{ steps.d.outputs.rust }}
       ts: ${{ steps.d.outputs.ts }}
+      python: ${{ steps.d.outputs.python }}
       api: ${{ steps.d.outputs.api }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -39,15 +40,17 @@ jobs:
       - id: d
         run: |
           set -euo pipefail
-          rust=false; ts=false; api=false
+          rust=false; ts=false; python=false; api=false
           [ -f Cargo.toml ] && rust=true
           [ -f package.json ] && ts=true
+          [ -f pyproject.toml ] && python=true # ADR-1026
           # ADR-1019: an OpenAPI document at the top level or directly in openapi/.
           { [ -f openapi.yaml ] || compgen -G 'openapi/*.yaml' >/dev/null; } && api=true
           echo "rust=$rust" >> "$GITHUB_OUTPUT"
           echo "ts=$ts" >> "$GITHUB_OUTPUT"
+          echo "python=$python" >> "$GITHUB_OUTPUT"
           echo "api=$api" >> "$GITHUB_OUTPUT"
-          echo "rust=$rust ts=$ts api=$api"
+          echo "rust=$rust ts=$ts python=$python api=$api"
 
   # ── Rust ────────────────────────────────────────────────────────────────────
   rust-gates:
@@ -170,6 +173,60 @@ jobs:
           --onlyAllow "MIT;Apache-2.0;BSD-2-Clause;BSD-3-Clause;ISC;0BSD;CC0-1.0;Python-2.0;PSF-2.0;BlueOak-1.0.0;MPL-2.0;CC-BY-3.0"
           --excludePrivatePackages
 
+  # ── Python ──────────────────────────────────────────────────────────────────
+  # provable-lite in Python (ADR-1034): ruff, ruff format and basedpyright strict, all blocking
+  # (ADR-1027), then pytest with Hypothesis, whose built-in `ci` profile loads under CI=true
+  # (derandomized, no example database). uv only (ADR-1026): `--locked` fails on a stale
+  # uv.lock, where `--frozen` would skip the check (ADR-1030). `.python-version` picks the
+  # interpreter (ADR-1029); `no-build` in pyproject.toml refuses source builds (ADR-1031).
+  # setup-uv's version is pinned exactly; bump it deliberately, reading uv's changelog.
+  python-gates:
+    name: python fast gates
+    needs: detect
+    if: needs.detect.outputs.python == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15 # ADR-1005
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.12"
+      - run: uv sync --locked
+      - name: lint
+        run: uv run ruff check --output-format github
+      - name: format
+        run: uv run ruff format --check
+      - name: types (strict)
+        run: uv run basedpyright
+      - name: test (examples and properties)
+        run: uv run pytest
+
+  python-supply-chain:
+    name: python supply chain
+    needs: detect
+    if: needs.detect.outputs.python == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15 # ADR-1005
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.12"
+      - run: uv sync --locked
+      # ADR-1032: the second scanner beside osv-scan. pip-audit is in the dev group, so uv.lock
+      # pins it. It audits the hashed export of every group without resolving again. An ignore
+      # goes here as `--ignore-vuln <ID>` AND in osv-scanner.toml, same reason in both, each
+      # naming the other.
+      - name: known-vulnerability audit (pip-audit)
+        run: |
+          set -euo pipefail
+          uv export --locked --format requirements.txt --no-emit-project --all-groups -o "$RUNNER_TEMP/requirements.txt"
+          uv run pip-audit --disable-pip --require-hashes --progress-spinner off -r "$RUNNER_TEMP/requirements.txt"
+
   # ── HTTP APIs ───────────────────────────────────────────────────────────────
   # ADR-1019: every OpenAPI document is linted against the api-standards ruleset, vendored at a
   # pinned tag by scripts/vendor-api-standards.sh. The copy is checked against its lock before
@@ -242,9 +299,9 @@ jobs:
     name: OSV scan
     needs: detect
     # Only when there's a dependency manifest to scan. Without this the template
-    # repo itself — which has no Cargo.toml or package.json — goes red on a scan
+    # repo itself — which has no Cargo.toml, package.json or pyproject.toml — goes red on a scan
     # of nothing, and a template whose own CI is failing teaches the wrong thing.
-    if: needs.detect.outputs.rust == 'true' || needs.detect.outputs.ts == 'true'
+    if: needs.detect.outputs.rust == 'true' || needs.detect.outputs.ts == 'true' || needs.detect.outputs.python == 'true'
     permissions:
       contents: read
       security-events: write
@@ -252,7 +309,8 @@ jobs:
     # No timeout-minutes here (ADR-1005's one exception): GitHub rejects it on a job that calls a
     # reusable workflow; the called workflow's own jobs carry their limits.
     # v2.7.0 at least (ADR-1018): pnpm 12 writes a two-document lockfile, and v2.3.8 reads only the
-    # first (pnpm's own packages), so it passes while scanning none of the project's.
+    # first (pnpm's own packages), so it passes while scanning none of the project's. It reads
+    # uv.lock too (ADR-1032): check the "found N packages" line against the lock.
     # Reusable workflow — pinned by tag because `uses:` on a reusable workflow
     # resolves a ref in that repo the same way; bump deliberately.
     uses: google/osv-scanner-action/.github/workflows/osv-scanner-reusable.yml@32d3cd482bdadfb38b186c0ad1b031902d55d932 # v2.7.1

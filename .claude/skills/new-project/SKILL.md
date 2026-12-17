@@ -50,6 +50,10 @@ and record the answer.
   than inherited from the type system.
 - **Rust** — for CLIs, daemons, and backends. `#![forbid(unsafe_code)]` everywhere.
 - **Both** — TS frontend, Rust backend, only when there's genuinely a backend.
+- **Python** (ADR-1026), only when its ecosystem is the reason: the build tool (a Zensical or
+  MkDocs site), data or science libraries, or users who already run Python. Always through uv.
+  Ask what makes it Python, and record that answer. "I know Python" alone doesn't win over TS or
+  Rust.
 
 Note honestly if asked: TS's type system is unsound, and Elm/PureScript are sounder. They also
 don't give you *proofs*, and cost ecosystem — so the trade is deliberate, not ignorant.
@@ -58,6 +62,8 @@ don't give you *proofs*, and cost ecosystem — so the trade is deliberate, not 
 
 - **provable-lite** (TS) — pure core, `fast-check` property tests, strict compiler. The
   default for TS projects.
+- **provable-lite** (Python, ADR-1034): pure core, Hypothesis property tests, basedpyright strict
+  and ruff (ADR-1027). The ceiling for Python. Mention CrossHair as a stronger search, which is still rung 3.
 - **provable** (Rust): pure core crate, `proptest`, plus `kani` bounded proofs as their own
   CI job. Default for Rust. The proofs job **fails until the first harness exists** (ADR-1004),
   so either write one for the core this session or record that this project opts out of Kani.
@@ -68,10 +74,14 @@ don't give you *proofs*, and cost ecosystem — so the trade is deliberate, not 
 
 - **Logic that needs more than provable-lite?** (ADR-1015) If a TS app holds logic worth
   *proving* (selection math, eligibility, permission rules), it goes in a Rust crate compiled to
-  WASM under the TS shell, not into TS with extra tooling.
+  WASM under the TS shell, not into TS with extra tooling. For Python (ADR-1035), it's a Rust
+  crate called as a separate program or through a PyO3 bindings crate.
 - **TS strictness extras** (ADR-1012, for any TS project): an **`any` registry**, and
   **accessibility lint** (jsx-a11y, or axe checks for non-JSX UIs). Present both with their
   costs. Strongly suggest a11y for anything public-facing.
+- **Python strictness extras** (ADR-1028, for any Python project): an **`Any` registry**
+  (basedpyright `reportAny`/`reportExplicitAny`; parsed JSON is where the cost lands) and **axe
+  checks** for anything that renders pages.
 
 - **Does it expose or consume an HTTP API?** (ADR-1019) If yes, run
   `scripts/vendor-api-standards.sh <latest api-standards tag>` and start `openapi.yaml` as an
@@ -95,8 +105,37 @@ Write one ADR per decision, from `docs/adr/TEMPLATE.md`. **One decision per file
 writing a single "architecture" ADR; that's the bloat this template exists to prevent.
 
 Typically: `0001` rigor tier and language, `0002` storage model, `0003` supply-chain posture,
-`0004` hosting, then the three always-asked answers (WASM core, TS extras, HTTP API). Update the index. Keep
-`0000` as-is.
+`0004` hosting, then the always-asked answers (Rust core, TS or Python extras, HTTP API). Update
+the index. Keep `0000` as-is.
+
+**A Python project starts from this `pyproject.toml` shape** (ADR-1026 to ADR-1032). Then run
+`uv python pin 3.15` (ADR-1029) and `uv lock`, and check that `uv.lock` records
+`exclude-newer-span = "P1D"`:
+
+```toml
+[project]
+requires-python = ">=3.15"           # ADR-1029: same line as .python-version
+
+[dependency-groups]
+dev = ["basedpyright", "hypothesis", "pip-audit", "pytest", "ruff"]
+
+[tool.uv]
+exclude-newer = "1 day"              # ADR-1030
+required-version = ">=0.13.12"       # ADR-1030: the floor that reads this lockfile
+no-build = true                      # ADR-1031: wheels only
+
+[tool.ruff.lint]                     # ADR-1027; target-version inferred from requires-python
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "S", "PT"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101"]
+
+[tool.basedpyright]                  # ADR-1027; pythonVersion inferred
+typeCheckingMode = "strict"
+reportUnnecessaryTypeIgnoreComment = "error"
+enableTypeIgnoreComments = false
+include = ["src", "tests"]
+```
 
 **Leave the `1NNN` ADRs alone.** They're the template's inherited standards (ADR-1000), already
 indexed. Read them: they're the reasoning behind `project-conventions`. If this project deviates

@@ -33,3 +33,9 @@ coverage/
 # Python bytecode (docs-hygiene.py run locally)
 __pycache__/
 *.pyc
+
+# Python projects (ADR-1026). uv.lock and .python-version are committed.
+.venv/
+.pytest_cache/
+.ruff_cache/
+.hypothesis/

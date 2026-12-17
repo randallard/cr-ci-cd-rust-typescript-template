@@ -1,6 +1,6 @@
 # cr-ci-cd-rust-typescript-template
 
-An opinionated starting point for **provable** projects — Rust, TypeScript, or both — with the
+An opinionated starting point for **provable** projects — Rust, TypeScript, Python, or a mix — with the
 documentation discipline, supply-chain posture, and continuous-review habit already wired in.
 
 > **Use this template** on GitHub, or:
@@ -23,7 +23,9 @@ in their own CI job, which fails if there's nothing to prove. Verus is opt-in fo
 invariants. TypeScript gets the strict compiler and lint bar, and `fast-check` property tests on a
 pure core. TS's type system is unsound and that's an accepted trade for ecosystem and speed, so
 the rigor is *engineered in* rather than inherited, and logic that needs more moves to a Rust
-core compiled to WASM.
+core compiled to WASM. Python, chosen when its ecosystem is the reason, is held to the same
+provable-lite tier through uv: basedpyright strict, ruff, Hypothesis, a locked install, wheels
+only and a one-day release gate (ADR-1026 to ADR-1035).
 
 **The standard's decisions are inherited ADRs.** `docs/adr/1000` and up record why each standard
 is what it is, and every project gets them. Projects number their own ADRs from `0001`. When the
@@ -68,7 +70,7 @@ with immutable records instead of in tension with them.
 .github/
   CODEOWNERS             review gates for instruction + CI + supply-chain paths
   workflows/
-    ci.yml               both language paths, self-skipping; all actions SHA-pinned
+    ci.yml               three language paths, self-skipping; all actions SHA-pinned
     docs-hygiene.yml     mechanical checks — this one gates
     stance-review.yml    monthly nag — never gates
 .cargo/config.toml       one-day crate cooldown (min-publish-age)
@@ -84,9 +86,9 @@ scripts/
 
 ## CI
 
-One `ci.yml` with both language paths. A `detect` job looks for `Cargo.toml` / `package.json`
-and the language jobs skip themselves when their manifest isn't there — a TS-only or Rust-only
-project needs no edits, and neither does one that later grows a second language.
+One `ci.yml` with three language paths. A `detect` job looks for `Cargo.toml` / `package.json` /
+`pyproject.toml` and the language jobs skip themselves when their manifest isn't there — a
+single-language project needs no edits, and neither does one that later grows a second language.
 
 Rust gets fmt / clippy / test (all `--locked`) / cargo-deny (against the shipped `deny.toml`,
 ADR-1024), with **Kani proofs in their own
@@ -95,7 +97,9 @@ The proofs job fails when no harness exists, because Kani otherwise passes with 
 `.cargo/config.toml` holds new crate versions back a day (native from Rust 1.100). Every job has
 a `timeout-minutes`, and CI and a TS project's `engines` floor both follow the Active LTS
 (Node 26, ADR-1022). TypeScript gets
-lint / test / build plus audit, `audit signatures`, and the license allowlist. A project with
+lint / test / build plus audit, `audit signatures`, and the license allowlist. Python gets
+`uv sync --locked`, ruff, ruff format, basedpyright strict and pytest, plus pip-audit beside the
+shared OSV scan (ADR-1027, ADR-1032). A project with
 an OpenAPI document (`openapi.yaml` or `openapi/*.yaml`) gets an `api lint` job against the
 [api-standards](https://github.com/randallard/api-standards) ruleset, vendored at a pinned tag
 by `scripts/vendor-api-standards.sh` (ADR-1019). Pages deploy is
